@@ -1,21 +1,29 @@
-import QRCode from "qrcode";
-import 'dotenv/config';
+import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import { createClient } from "@supabase/supabase-js";
 import path from "path";
 import { fileURLToPath } from "url";
 import PDFDocument from "pdfkit";
+import QRCode from "qrcode";
+
+// ✅ WhatsApp helper (crie o arquivo whatsapp.js na raiz)
+import { sendTextMessage, normalizePhone } from "./whatsapp.js";
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
-// servir frontend (public/)
+/* ===============================
+   STATIC (public/)
+================================= */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 app.use(express.static(path.join(__dirname, "public")));
 
+/* ===============================
+   ✅ SUPABASE (ANTES DAS ROTAS)
+================================= */
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_KEY
@@ -25,9 +33,53 @@ function jsonError(res, status, msg, details) {
   return res.status(status).json({ erro: msg, details });
 }
 
-/**
- * REGISTROS
- */
+/* ===============================
+   ✅ WHATSAPP - TESTE
+================================= */
+app.get("/test-whatsapp", async (req, res) => {
+  try {
+    // Defina TEST_TO_PHONE no Render (ex: 5569993144190)
+    const to = normalizePhone(process.env.TEST_TO_PHONE || "");
+    if (!to) return jsonError(res, 400, "TEST_TO_PHONE não configurado no ambiente");
+
+    const out = await sendTextMessage(to, "Teste automático do Box Motors 🚀");
+    res.json(out);
+  } catch (e) {
+    res.status(500).json({ erro: "Falha ao enviar WhatsApp", details: e.message });
+  }
+});
+
+/* ===============================
+   ✅ WHATSAPP - OPT-IN
+   (Corrigido: agora supabase já existe aqui)
+================================= */
+app.post("/api/whatsapp/optin", async (req, res) => {
+  const { phone, name, opted_in, source } = req.body || {};
+  const p = String(phone || "").replace(/\D/g, "");
+  if (!p) return res.status(400).json({ error: "phone obrigatório" });
+
+  const payload = {
+    phone: p,
+    name: name ?? null,
+    opted_in: !!opted_in,
+    opted_in_at: opted_in ? new Date().toISOString() : null,
+    source: source ?? "cadastro",
+    updated_at: new Date().toISOString(),
+  };
+
+  const { data, error } = await supabase
+    .from("whatsapp_optins")
+    .upsert([payload], { onConflict: "phone" })
+    .select()
+    .single();
+
+  if (error) return res.status(500).json({ error: "Erro opt-in", details: error });
+  res.json(data);
+});
+
+/* ===============================
+   REGISTROS
+================================= */
 
 // GET todos
 app.get("/api/registros", async (req, res) => {
@@ -69,15 +121,17 @@ app.post("/api/registros", async (req, res) => {
 
   const { data, error } = await supabase
     .from("registros")
-    .insert([{
-      cliente,
-      modelo,
-      oleo,
-      contato,
-      data_manutencao,
-      dias: Number(dias),
-      proxima_manutencao: proximaISO
-    }])
+    .insert([
+      {
+        cliente,
+        modelo,
+        oleo,
+        contato,
+        data_manutencao,
+        dias: Number(dias),
+        proxima_manutencao: proximaISO,
+      },
+    ])
     .select();
 
   if (error) return jsonError(res, 500, "Erro ao criar registro", error);
@@ -108,7 +162,7 @@ app.put("/api/registros/:id", async (req, res) => {
     .from("registros")
     .update({
       data_manutencao: hojeISO,
-      proxima_manutencao: proximaISO
+      proxima_manutencao: proximaISO,
     })
     .eq("id", id)
     .select();
@@ -121,22 +175,21 @@ app.put("/api/registros/:id", async (req, res) => {
 app.delete("/api/registros/:id", async (req, res) => {
   const { id } = req.params;
 
-  const { error } = await supabase
-    .from("registros")
-    .delete()
-    .eq("id", id);
+  const { error } = await supabase.from("registros").delete().eq("id", id);
 
   if (error) return jsonError(res, 500, "Erro ao deletar registro", error);
   res.json({ success: true });
 });
 
+/* ===============================
+   GARANTIAS
+================================= */
+
 /**
- * GARANTIAS
  * Frontend espera:
  * g.dataVencimento, g.dataServico, g.mesesGarantia, g.descricaoServico, g.telefone
- * Vamos guardar no banco em snake_case e RESPONDER em camelCase (pra não mexer no front).
+ * Guardar snake_case e RESPONDER camelCase (pra não mexer no front).
  */
-
 function garantiaToFront(g) {
   if (!g) return g;
   return {
@@ -148,7 +201,7 @@ function garantiaToFront(g) {
     dataServico: g.data_servico,
     mesesGarantia: g.meses_garantia,
     telefone: g.telefone ?? null,
-    dataVencimento: g.data_vencimento
+    dataVencimento: g.data_vencimento,
   };
 }
 
@@ -170,7 +223,7 @@ app.post("/api/garantias", async (req, res) => {
     valor,
     dataServico,
     mesesGarantia,
-    telefone
+    telefone,
   } = req.body;
 
   if (!cliente || !servico || !valor || !dataServico || !mesesGarantia) {
@@ -183,16 +236,18 @@ app.post("/api/garantias", async (req, res) => {
 
   const { data, error } = await supabase
     .from("garantias")
-    .insert([{
-      cliente,
-      servico,
-      descricao_servico: descricaoServico ?? null,
-      valor: Number(valor),
-      data_servico: dataServico,
-      meses_garantia: Number(mesesGarantia),
-      telefone: telefone ?? null,
-      data_vencimento: vencISO
-    }])
+    .insert([
+      {
+        cliente,
+        servico,
+        descricao_servico: descricaoServico ?? null,
+        valor: Number(valor),
+        data_servico: dataServico,
+        meses_garantia: Number(mesesGarantia),
+        telefone: telefone ?? null,
+        data_vencimento: vencISO,
+      },
+    ])
     .select();
 
   if (error) return jsonError(res, 500, "Erro ao criar garantia", error);
@@ -202,10 +257,7 @@ app.post("/api/garantias", async (req, res) => {
 app.delete("/api/garantias/:id", async (req, res) => {
   const { id } = req.params;
 
-  const { error } = await supabase
-    .from("garantias")
-    .delete()
-    .eq("id", id);
+  const { error } = await supabase.from("garantias").delete().eq("id", id);
 
   if (error) return jsonError(res, 500, "Erro ao deletar garantia", error);
   res.json({ success: true });
@@ -222,14 +274,11 @@ app.get("/api/garantias/:id/pdf", async (req, res) => {
 
   if (error) return res.status(404).json({ erro: "Garantia não encontrada", details: error });
 
-  // adapte aqui se você já usa a função garantiaToFront
   const g = garantiaToFront ? garantiaToFront(data) : data;
 
-  // Link para validação (você pode criar uma página depois; por enquanto é só URL)
-const baseUrl = process.env.PUBLIC_BASE_URL || "http://localhost:3000";
-const validationUrl = `${baseUrl}/?garantia=${id}`;
+  const baseUrl = process.env.PUBLIC_BASE_URL || "http://localhost:3000";
+  const validationUrl = `${baseUrl}/?garantia=${id}`;
 
-  // QR Code (DataURL)
   const qrDataUrl = await QRCode.toDataURL(validationUrl, { margin: 1, scale: 6 });
   const qrBase64 = qrDataUrl.split(",")[1];
   const qrBuffer = Buffer.from(qrBase64, "base64");
@@ -268,9 +317,7 @@ const validationUrl = `${baseUrl}/?garantia=${id}`;
   const boxWidth = 515;
   const boxHeight = 210;
 
-  doc
-    .roundedRect(boxLeft, boxTop, boxWidth, boxHeight, 10)
-    .stroke();
+  doc.roundedRect(boxLeft, boxTop, boxWidth, boxHeight, 10).stroke();
 
   // Coluna esquerda (dados)
   const leftX = boxLeft + 15;
@@ -343,6 +390,9 @@ const validationUrl = `${baseUrl}/?garantia=${id}`;
   doc.end();
 });
 
-
+/* ===============================
+   START SERVER
+================================= */
 const PORT = process.env.PORT || 3000;
+app.get("/health", (req, res) => res.json({ ok: true }));
 app.listen(PORT, () => console.log("Servidor rodando na porta", PORT));
