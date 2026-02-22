@@ -77,6 +77,15 @@ app.post("/api/whatsapp/optin", async (req, res) => {
   res.json(data);
 });
 
+app.get("/run-reminders", async (req, res) => {
+  try {
+    const out = await sendReminders();
+    res.json(out);
+  } catch (e) {
+    res.status(500).json({ erro: "Falha ao rodar reminders", details: e.message });
+  }
+});
+
 /* ===============================
    REGISTROS
 ================================= */
@@ -395,4 +404,5 @@ app.get("/api/garantias/:id/pdf", async (req, res) => {
 ================================= */
 const PORT = process.env.PORT || 3000;
 app.get("/health", (req, res) => res.json({ ok: true }));
+import sendReminders from "./jobs/send-reminders-runner.js";
 app.listen(PORT, () => console.log("Servidor rodando na porta", PORT));
